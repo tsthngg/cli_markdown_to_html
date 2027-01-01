@@ -1,4 +1,4 @@
-use crate::parser::{Block, Inline::{self}};
+use crate::parser::{Block, Inline};
 
 pub fn escape_html(input: &str) -> String {
     let mut escaped = String::with_capacity(input.len());
@@ -20,14 +20,14 @@ pub fn render_inlines(inlines: &[Inline]) -> String {
     for inline in inlines {
         match inline {
             Inline::Text(text) => rendered.push_str(&escape_html(text)),
-            Inline:: Bold(text) => {
+            Inline::Bold(children) => {
                 rendered.push_str("<strong>");
-                rendered.push_str(&escape_html(text));
+                rendered.push_str(&render_inlines(children));
                 rendered.push_str("</strong>");
             }
-            Inline::Italic(text) => {
+            Inline::Italic(children) => {
                 rendered.push_str("<em>");
-                rendered.push_str(&escape_html(text));
+                rendered.push_str(&render_inlines(children));
                 rendered.push_str("</em>");
             }
             Inline::Code(text) => {
@@ -35,12 +35,31 @@ pub fn render_inlines(inlines: &[Inline]) -> String {
                 rendered.push_str(&escape_html(text));
                 rendered.push_str("</code>");
             }
-            Inline::Link { text, url } => {
+            Inline::Link { text, url, title } => {
                 rendered.push_str("<a href=\"");
                 rendered.push_str(&escape_html(url));
-                rendered.push_str("\">");
-                rendered.push_str(&escape_html(text));
+                rendered.push('"');
+                if let Some(title) = title {
+                    rendered.push_str(" title=\"");
+                    rendered.push_str(&escape_html(title));
+                    rendered.push('"');
+                }
+                rendered.push('>');
+                rendered.push_str(&render_inlines(text));
                 rendered.push_str("</a>");
+            }
+            Inline::Image { alt, url, title } => {
+                rendered.push_str("<img src=\"");
+                rendered.push_str(&escape_html(url));
+                rendered.push_str("\" alt=\"");
+                rendered.push_str(&escape_html(alt));
+                rendered.push('"');
+                if let Some(title) = title {
+                    rendered.push_str(" title=\"");
+                    rendered.push_str(&escape_html(title));
+                    rendered.push('"');
+                }
+                rendered.push_str(" />");
             }
         }
     }
@@ -117,15 +136,24 @@ mod tests {
     fn test_render_inlines() {
         let inlines = vec![
             Inline::Text("Hello".to_string()),
-            Inline::Bold("World".to_string()),
-            Inline::Italic("!".to_string()),
+            Inline::Bold(vec![Inline::Text("World".to_string())]),
+            Inline::Italic(vec![Inline::Text("!".to_string())]),
             Inline::Code("code".to_string()),
-            Inline::Link { text: "Rust".to_string(), url: "https://www.rust-lang.org/".to_string() },
+            Inline::Link {
+                text: vec![Inline::Text("Rust".to_string())],
+                url: "https://www.rust-lang.org/".to_string(),
+                title: Some("Rust Lang".to_string()),
+            },
+            Inline::Image {
+                alt: "Logo".to_string(),
+                url: "logo.png".to_string(),
+                title: None,
+            },
         ];
         let rendered = render_inlines(&inlines);
         assert_eq!(
             rendered,
-            "Hello<strong>World</strong><em>!</em><code>code</code><a href=\"https://www.rust-lang.org/\">Rust</a>"
+            "Hello<strong>World</strong><em>!</em><code>code</code><a href=\"https://www.rust-lang.org/\" title=\"Rust Lang\">Rust</a><img src=\"logo.png\" alt=\"Logo\" />"
         );
     }
 }

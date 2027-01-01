@@ -11,10 +11,19 @@ pub enum Block {
 #[derive(Debug, PartialEq)]
 pub enum Inline {
     Text(String),
-    Bold(String),
-    Italic(String),
+    Bold(Vec<Inline>),
+    Italic(Vec<Inline>),
     Code(String),
-    Link { text: String, url: String },
+    Link {
+        text: Vec<Inline>,
+        url: String,
+        title: Option<String>,
+    },
+    Image {
+        alt: String,
+        url: String,
+        title: Option<String>,
+    },
 }
 
 pub fn parse(markdown: &str) -> Vec<Block> {
@@ -200,24 +209,38 @@ fn parse_inlines(text: &str) -> Vec<Inline> {
             continue;
         }
 
-        if chars[index..].starts_with(&['*', '*']) {
-            if let Some(end) = find_closing(&chars, index + 2, "**") {
-                push_inline_text(&mut inlines, plain.drain(..).collect());
-                let inner: String = chars[index + 2..end].iter().collect();
-                inlines.push(Inline::Bold(inner));
-                index = end + 2;
-                continue;
-            }
-        }
+        if chars[index] == '*' || chars[index] == '_' {
+            let delim = chars[index];
+            let open_run = count_run(&chars, index, delim);
+            let prev_is_alnum = index > 0 && chars[index - 1].is_alphanumeric();
+            let next_is_ws = chars
+                .get(index + open_run)
+                .is_none_or(|c| c.is_whitespace());
+            let can_open = (1..=3).contains(&open_run)
+                && !next_is_ws
+                && (delim != '_' || !prev_is_alnum);
 
-        if chars[index] == '*' {
-            if let Some(end) = find_closing_char(&chars, index + 1, '*') {
-                push_inline_text(&mut inlines, plain.drain(..).collect());
-                let inner: String = chars[index + 1..end].iter().collect();
-                inlines.push(Inline::Italic(inner));
-                index = end + 1;
-                continue;
+            if can_open {
+                if let Some(end) = find_closing_delim(&chars, index + open_run, delim, open_run) {
+                    push_inline_text(&mut inlines, plain.drain(..).collect());
+                    let inner_str: String = chars[index + open_run..end].iter().collect();
+                    let inner = parse_inlines(&inner_str);
+                    let node = match open_run {
+                        1 => Inline::Italic(inner), 
+                        2 => Inline::Bold(inner),
+                        _ => Inline::Bold(vec![Inline::Italic(inner)]),
+                    };
+                    inlines.push(node);
+                    index = end + open_run;
+                    continue;
+                }
             }
+
+            for _ in 0..open_run {
+                plain.push(delim);
+            }
+            index += open_run;
+            continue;
         }
 
         if chars[index] == '`' {
@@ -243,14 +266,28 @@ fn parse_inlines(text: &str) -> Vec<Inline> {
             continue;
         }
 
+        if chars[index..].starts_with(&['!', '[']) {
+            if let Some((text_end, url_end)) = find_link(&chars, index + 1) {
+                push_inline_text(&mut inlines, plain.drain(..).collect());
+                let alt: String = chars[index + 2..text_end].iter().collect();
+                let raw_dest: String = chars[text_end + 2..url_end].iter().collect();
+                let (url, title) = split_url_and_title(&raw_dest);
+                inlines.push(Inline::Image { alt, url, title });
+                index = url_end + 1;
+                continue;
+            }
+        }
+
         if chars[index] == '[' {
             if let Some((text_end, url_end)) = find_link(&chars, index) {
                 push_inline_text(&mut inlines, plain.drain(..).collect());
-                let link_text: String = chars[index + 1..text_end].iter().collect();
-                let url: String = chars[text_end + 2..url_end].iter().collect();
+                let link_text_raw: String = chars[index + 1..text_end].iter().collect();
+                let raw_dest: String = chars[text_end + 2..url_end].iter().collect();
+                let (url, title) = split_url_and_title(&raw_dest);
                 inlines.push(Inline::Link {
-                    text: link_text,
+                    text: parse_inlines(&link_text_raw),
                     url,
+                    title,
                 });
                 index = url_end + 1;
                 continue;
@@ -276,38 +313,124 @@ fn push_inline_text(inlines: &mut Vec<Inline>, text: String) {
     }
 }
 
-fn find_closing(chars: &[char], start: usize, closing: &str) -> Option<usize> {
-    if start >= chars.len() {
-        return None;
-    }
-    let closing: Vec<char> = closing.chars().collect();
-    if closing.len() == 2 {
-        chars[start..]
-            .windows(2)
-            .position(|window| window == closing)
-            .map(|pos| start + pos)
-    } else {
-        None
-    }
-}
+fn find_closing_delim(
+    chars: &[char],
+    start: usize,
+    delim: char,
+    marker_len: usize,
+) -> Option<usize> {
+    let mut i = start;
+    while i < chars.len() {
+        if chars[i] == '\\' {
+            i += 2;
+            continue;
+        }
+        if chars[i] == '`' {
+            let tick_len = count_run(chars, i, '`');
+            if let Some(end) = find_closing_backticks(chars, i + tick_len, tick_len) {
+                i = end + tick_len;
+                continue;
+            }
+            i += tick_len;
+            continue;
+        }
+        if chars[i] == delim {
+            let run = count_run(chars, i, delim);
+            let prev_is_ws = i == 0 || chars[i - 1].is_whitespace();
+            let next_is_alnum = chars.get(i + run).is_some_and(|c| c.is_alphanumeric());
+            let can_close = !prev_is_ws && i > start && (delim != '_' || !next_is_alnum);
 
-fn find_closing_char(chars: &[char], start: usize, closing: char) -> Option<usize> {
-    if start >= chars.len() {
-        return None;
+            if can_close && run == marker_len {
+                return Some(i);
+            }
+            let next_is_ws_or_punct = chars
+                .get(i + run)
+                .is_none_or(|c| c.is_whitespace() || c.is_ascii_punctuation());
+            if can_close && run > marker_len && next_is_ws_or_punct {
+                return Some(i + run - marker_len);
+            }
+            i += run;
+            continue;
+        }
+        i += 1;
     }
-    chars[start..]
-        .iter()
-        .position(|&c| c == closing)
-        .map(|pos| start + pos)
+    None
 }
 
 fn find_link(chars: &[char], start: usize) -> Option<(usize, usize)> {
-    let text_end = chars[start + 1..].iter().position(|&c| c == ']')? + start + 1;
+    let mut depth = 1usize;
+    let mut i = start + 1;
+    let mut text_end = None;
+
+    while i < chars.len() {
+        if chars[i] == '\\' {
+            i += 2;
+            continue;
+        }
+        if chars[i] == '`' {
+            let tick_len = count_run(chars, i, '`');
+            if let Some(end) = find_closing_backticks(chars, i + tick_len, tick_len) {
+                i = end + tick_len;
+                continue;
+            }
+            i += tick_len;
+            continue;
+        }
+        if chars[i] == '[' {
+            depth += 1;
+        } else if chars[i] == ']' {
+            depth -= 1;
+            if depth == 0 {
+                text_end = Some(i);
+                break;
+            }
+        }
+        i += 1;
+    }
+
+    let text_end = text_end?;
     if chars.get(text_end + 1) != Some(&'(') {
         return None;
     }
-    let url_end = chars[text_end + 2..].iter().position(|&c| c == ')')? + text_end + 2;
-    Some((text_end, url_end))
+
+    let mut in_quotes = false;
+    let mut paren_depth = 1usize;
+    let mut j = text_end + 2;
+    let mut url_end = None;
+
+    while j < chars.len() {
+        if chars[j] == '\\' {
+            j += 2;
+            continue;
+        }
+        if chars[j] == '"' {
+            in_quotes = !in_quotes;
+        } else if !in_quotes {
+            if chars[j] == '(' {
+                paren_depth += 1;
+            } else if chars[j] == ')' {
+                paren_depth -= 1;
+                if paren_depth == 0 {
+                    url_end = Some(j);
+                    break;
+                }
+            }
+        }
+        j += 1;
+    }
+
+    Some((text_end, url_end?))
+}
+
+fn split_url_and_title(raw: &str) -> (String, Option<String>) {
+    let trimmed = raw.trim();
+    if let Some((url_part, rest)) = trimmed.split_once(char::is_whitespace) {
+        let rest = rest.trim();
+        if let Some(title) = rest.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            return (url_part.to_string(), Some(title.to_string()));
+        }
+    }
+    (trimmed.to_string(), None)
 }
 
 fn count_run(chars: &[char], start: usize, target: char) -> usize {
@@ -347,7 +470,7 @@ mod tests {
                 },
                 Block::UnorderedList(vec![
                     vec![Inline::Text("one".to_string())],
-                    vec![Inline::Bold("two".to_string())],
+                    vec![Inline::Bold(vec![Inline::Text("two".to_string())])],
                 ]),
                 Block::Blockquote(vec![Inline::Text("quote".to_string())]),
                 Block::HorizontalRule,
@@ -365,15 +488,16 @@ mod tests {
             parse_inlines("hello **bold** *italic* `code` [link](https://example.com)"),
             vec![
                 Inline::Text("hello ".to_string()),
-                Inline::Bold("bold".to_string()),
+                Inline::Bold(vec![Inline::Text("bold".to_string())]),
                 Inline::Text(" ".to_string()),
-                Inline::Italic("italic".to_string()),
+                Inline::Italic(vec![Inline::Text("italic".to_string())]),
                 Inline::Text(" ".to_string()),
                 Inline::Code("code".to_string()),
                 Inline::Text(" ".to_string()),
                 Inline::Link {
-                    text: "link".to_string(),
+                    text: vec![Inline::Text("link".to_string())],
                     url: "https://example.com".to_string(),
+                    title: None,
                 },
             ]
         );
