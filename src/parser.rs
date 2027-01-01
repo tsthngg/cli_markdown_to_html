@@ -187,6 +187,19 @@ fn parse_inlines(text: &str) -> Vec<Inline> {
     let chars: Vec<char> = text.chars().collect();
 
     while index < chars.len() {
+        if chars[index] == '\\' {
+            if let Some(&next) = chars.get(index + 1) {
+                if next.is_ascii_punctuation() {
+                    plain.push(next);
+                    index += 2;
+                    continue;
+                }
+            }
+            plain.push('\\');
+            index += 1;
+            continue;
+        }
+
         if chars[index..].starts_with(&['*', '*']) {
             if let Some(end) = find_closing(&chars, index + 2, "**") {
                 push_inline_text(&mut inlines, plain.drain(..).collect());
@@ -208,13 +221,26 @@ fn parse_inlines(text: &str) -> Vec<Inline> {
         }
 
         if chars[index] == '`' {
-            if let Some(end) = find_closing_char(&chars, index + 1, '`') {
+            let tick_len = count_run(&chars, index, '`');
+            if let Some(end) = find_closing_backticks(&chars, index + tick_len, tick_len) {
                 push_inline_text(&mut inlines, plain.drain(..).collect());
-                let inner: String = chars[index + 1..end].iter().collect();
-                inlines.push(Inline::Code(inner));
-                index = end + 1;
+                let mut code: String = chars[index + tick_len..end].iter().collect();
+                if code.len() >= 2
+                    && code.starts_with(' ')
+                    && code.ends_with(' ')
+                    && code.chars().any(|c| c != ' ')
+                {
+                    code = code[1..code.len() - 1].to_string();
+                }
+                inlines.push(Inline::Code(code));
+                index = end + tick_len;
                 continue;
             }
+            for _ in 0..tick_len {
+                plain.push('`');
+            }
+            index += tick_len;
+            continue;
         }
 
         if chars[index] == '[' {
@@ -282,6 +308,25 @@ fn find_link(chars: &[char], start: usize) -> Option<(usize, usize)> {
     }
     let url_end = chars[text_end + 2..].iter().position(|&c| c == ')')? + text_end + 2;
     Some((text_end, url_end))
+}
+
+fn count_run(chars: &[char], start: usize, target: char) -> usize {
+    chars[start..].iter().take_while(|&&c| c == target).count()
+}
+
+fn find_closing_backticks(chars: &[char], mut i: usize, tick_len: usize) -> Option<usize> {
+    while i < chars.len() {
+        if chars[i] == '`' {
+            let run = count_run(chars, i, '`');
+            if run == tick_len {
+                return Some(i);
+            }
+            i += run;
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 #[cfg(test)]
