@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::path::Path;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use clap::Parser;
 use std::error::Error;
 use std::process::ExitCode;
@@ -58,9 +58,6 @@ fn read_input(path: Option<&Path>) -> io::Result<String> {
 fn write_output(path: Option<&Path>, content: &str) -> io::Result<()> {
     match path {
         Some(p) => fs::write(p, content),
-        None => {
-            print!("{content}");
-            Ok(())
-        }
+        None => io::stdout().write_all(content.as_bytes()),
     }
 }

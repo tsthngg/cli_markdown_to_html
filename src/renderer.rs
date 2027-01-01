@@ -1,4 +1,4 @@
-use crate::parser::{Block, Inline};
+use crate::parser::{Block, Inline, ListItem};
 
 pub fn escape_html(input: &str) -> String {
     let mut escaped = String::with_capacity(input.len());
@@ -67,48 +67,52 @@ pub fn render_inlines(inlines: &[Inline]) -> String {
 }
 
 pub fn render_blocks(blocks: &[Block]) -> String {
-    let mut rendered = String::new();
+    let mut parts = Vec::with_capacity(blocks.len());
     for block in blocks {
-        match block {
+        let html = match block {
             Block::Paragraph(inlines) => {
-                rendered.push_str("<p>");
-                rendered.push_str(&render_inlines(inlines));
-                rendered.push_str("</p>");
+                format!("<p>{}</p>", render_inlines(inlines))
             }
             Block::Heading { level, inlines } => {
-                let tag = format!("h{}", level);
-                rendered.push_str(&format!("<{}>", tag));
-                rendered.push_str(&render_inlines(inlines));
-                rendered.push_str(&format!("</{}>", tag));
+                format!("<h{level}>{}</h{level}>", render_inlines(inlines))
             }
-            Block::CodeBlock{lang, code} => {
-                rendered.push_str("<pre><code");
-                if let Some(lang) = lang {
-                    rendered.push_str(&format!(" class=\"language-{}\"", escape_html(lang)));
+            Block::CodeBlock { lang, code } => {
+                let class_attr = lang
+                    .as_deref()
+                    .map(|l| format!(" class=\"language-{}\"", escape_html(l)))
+                    .unwrap_or_default();
+                format!("<pre><code{class_attr}>{}</code></pre>", escape_html(code))
+            }
+            Block::List { ordered, items } => render_list(*ordered, items),
+            Block::Blockquote(inner_blocks) => {
+                let inner = render_blocks(inner_blocks);
+                if inner.is_empty() {
+                    "<blockquote></blockquote>".to_string()
+                } else {
+                    format!("<blockquote>\n{inner}\n</blockquote>")
                 }
-                rendered.push_str(">");
-                rendered.push_str(&escape_html(code));
-                rendered.push_str("</code></pre>");
             }
-            Block::UnorderedList(items) => {
-                rendered.push_str("<ul>");
-                for item in items {
-                    rendered.push_str("<li>");
-                    rendered.push_str(&render_inlines(item));
-                    rendered.push_str("</li>");
-                }
-                rendered.push_str("</ul>");
-            }
-            Block::Blockquote(inlines) => {
-                rendered.push_str("<blockquote>");
-                rendered.push_str(&render_inlines(inlines));
-                rendered.push_str("</blockquote>");
-            }
-            Block::HorizontalRule => {
-                rendered.push_str("<hr />");
-            }
-        }
+            Block::HorizontalRule => "<hr />".to_string(),
+        };
+        parts.push(html);
     }
+    parts.join("\n")
+}
+
+fn render_list(ordered: bool, items: &[ListItem]) -> String {
+    let tag = if ordered { "ol" } else { "ul" };
+    let mut rendered = format!("<{tag}>\n");
+    for item in items {
+        rendered.push_str("<li>");
+        rendered.push_str(&render_inlines(&item.inlines));
+        if !item.children.is_empty() {
+            rendered.push('\n');
+            rendered.push_str(&render_blocks(&item.children));
+            rendered.push('\n');
+        }
+        rendered.push_str("</li>\n");
+    }
+    rendered.push_str(&format!("</{tag}>"));
     rendered
 }
 
